@@ -6,7 +6,8 @@ import zhCn from 'element-plus/dist/locale/zh-cn.mjs'// 5. 中文语言包
 
 import App from './App.vue' // 6. 你的根组件
 import router from './router'  // 7. 你的路由
-import './styles/global.scss' // 8. 你的全局样式
+import './mock'            // 8. 注册 Mock 接口（让 axios 封装有"后端"可用）
+import './styles/global.scss' // 9. 你的全局样式
 
 const app = createApp(App)// 9. 创建Vue应用
 

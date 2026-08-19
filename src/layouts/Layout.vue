@@ -20,19 +20,12 @@
         text-color="#ffffffa6"
         active-text-color="#ffffff"
       >
-        <!-- 三个菜单项：index = 跳转路径 -->
-        <el-menu-item index="/dashboard">
-          <el-icon><DataBoard /></el-icon>
-          <template #title>首页看板</template>
+        <!-- 菜单按角色动态渲染：只显示当前角色有权限的菜单项 -->
+        <el-menu-item v-for="menu in visibleMenus" :key="menu.path" :index="menu.path">
+          <el-icon><component :is="menu.icon" /></el-icon>
+          <template #title>{{ menu.title }}</template>
         </el-menu-item>
-        <el-menu-item index="/dorm">
-          <el-icon><House /></el-icon>
-          <template #title>宿舍管理</template>
-        </el-menu-item>
-        <el-menu-item index="/repair">
-          <el-icon><Tools /></el-icon>
-          <template #title>报修记录</template>
-        </el-menu-item>
+
       </el-menu>
     </el-aside>
 
@@ -67,18 +60,31 @@
 
 <script setup>
 // ===== 脚本部分：Layout的交互逻辑 =====
-import { ref } from 'vue'                      // 响应式
+import { ref, computed } from 'vue'                      // 响应式
 import { useRoute, useRouter } from 'vue-router' // 路由读取/跳转
 import { DataBoard, House, Tools, Fold, Expand } from '@element-plus/icons-vue' // 图标
+import { useUserStore } from '../stores/user'   // 用户仓库（菜单过滤和退出登录用）
 
 const route = useRoute()    // 读取当前路由信息（URL、meta标题等）
 const router = useRouter()  // 路由跳转工具（router.push跳转）
 const isCollapse = ref(false)  // 菜单是否折叠（默认false展开）开关
+const userStore = useUserStore()  // 拿到用户仓库（菜单过滤、退出登录都要用）
+// ===== 菜单配置：每一项 = 一个菜单（路径 + 标题 + 图标 + 谁能看）=====
+// roles 要和路由里的 meta.roles 保持一致（面试讲：菜单权限与路由权限"数据同源"）
+const menuList = [
+  { path: '/dashboard', title: '首页看板', icon: DataBoard, roles: ['admin', 'dorm'] },
+  { path: '/dorm',      title: '宿舍管理', icon: House,     roles: ['admin', 'dorm', 'student'] },
+  { path: '/repair',    title: '报修记录', icon: Tools,     roles: ['admin', 'dorm'] },
+]
 
-// 退出登录：清掉登录标记，跳回登录页
-function handleLogout() {         //删标记 + 跳转
-  localStorage.removeItem('isLoggedIn')  // 删除登录状态  *****
-  router.push('/login')                  // 跳回登录页
+// 当前角色能看到的菜单：从 menuList 里过滤出"包含当前角色"的那几项
+const visibleMenus = computed(() => {
+  return menuList.filter(m => m.roles.includes(userStore.role))
+})
+// 退出登录：清空用户仓库（token/role/username 内存+localStorage 一起清），再跳登录页
+function handleLogout() {
+  userStore.logout()   // 关键：清掉 token，守卫才会判定"未登录"
+  router.push('/login')
 }
 </script>
 

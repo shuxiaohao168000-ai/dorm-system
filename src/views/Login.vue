@@ -35,24 +35,63 @@
       <div class="login-icon">🏠</div>
       <h2 class="login-title">宿舍管理系统</h2>
       <p class="login-subtitle">学生宿舍管理平台 · 让管理更简单</p>
-      <!-- 表单：username密码两个输入框
-           v-model = 双向绑定（输入啥，form.xxx就是啥）
-           rules = 校验规则（必填）-->
-      <el-form :model="form" :rules="rules" ref="formRef" @keyup.enter="handleLogin">
-        <el-form-item prop="username">
-          <el-input v-model="form.username" placeholder="请输入用户名" prefix-icon="User" />
-        </el-form-item>
-        <el-form-item prop="password">
-          <el-input v-model="form.password" type="password" placeholder="请输入密码" prefix-icon="Lock" show-password />
-        </el-form-item>
-        <el-form-item>
-          <!-- @click 点击登录；:loading 登录中转圈 -->
-          <el-button type="primary" style="width: 100%" @click="handleLogin" :loading="loading">
-            登 录
-          </el-button>
-        </el-form-item>
-      </el-form>
-      <p class="login-tip">任意用户名密码均可登录（前端模拟）</p>
+
+      <!-- 两种登录方式：密码 / 验证码，用 el-tabs 切换 -->
+      <el-tabs v-model="loginType" class="login-tabs" stretch>
+        <!-- ===== 方式一：密码登录（原有逻辑，前端账号表）===== -->
+        <el-tab-pane label="密码登录" name="password">
+          <el-form :model="form" :rules="rules" ref="formRef" @keyup.enter="handleLogin">
+            <el-form-item prop="username">
+              <el-input v-model="form.username" placeholder="请输入用户名" prefix-icon="User" />
+            </el-form-item>
+            <el-form-item prop="password">
+              <el-input v-model="form.password" type="password" placeholder="请输入密码" prefix-icon="Lock" show-password />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" style="width: 100%" @click="handleLogin" :loading="loading">
+                登 录
+              </el-button>
+            </el-form-item>
+          </el-form>
+          <div class="quick-login">
+            <span class="quick-label">快捷登录：</span>
+            <el-button size="small" text type="primary" @click="quickLogin('admin')">管理员</el-button>
+            <el-button size="small" text type="primary" @click="quickLogin('dorm')">宿管</el-button>
+            <el-button size="small" text type="primary" @click="quickLogin('student')">学生</el-button>
+          </div>
+          <p class="login-tip">测试账号：admin / dorm / student，密码随意</p>
+        </el-tab-pane>
+
+        <!-- ===== 方式二：验证码登录（走真实接口 /sms/send + /login-by-code）===== -->
+        <el-tab-pane label="验证码登录" name="code">
+          <el-form :model="codeForm" :rules="codeRules" ref="codeFormRef" @keyup.enter="handleCodeLogin">
+            <el-form-item prop="phone">
+              <el-input v-model="codeForm.phone" placeholder="请输入手机号" prefix-icon="Iphone" maxlength="11" />
+            </el-form-item>
+            <el-form-item prop="code">
+              <!-- 验证码输入框 + 获取按钮并排，按钮带 60 秒倒计时 -->
+              <div class="code-row">
+                <el-input v-model="codeForm.code" placeholder="请输入验证码" prefix-icon="Message" maxlength="6" />
+                <el-button
+                  class="code-btn"
+                  :disabled="countdown > 0"
+                  :loading="codeLoading"
+                  @click="getCode"
+                >{{ countdown > 0 ? countdown + 's' : '获取验证码' }}</el-button>
+              </div>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" style="width: 100%" @click="handleCodeLogin" :loading="codeLoginLoading">
+                登 录
+              </el-button>
+            </el-form-item>
+          </el-form>
+          <p class="login-tip">
+            演示号码：13800000000（管理员）/ 13800000001（宿管）/ 其他（学生）<br />
+            点"获取验证码"后，验证码会直接显示在提示里（真实项目由短信网关下发，前端拿不到）
+          </p>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -63,11 +102,18 @@ import { ref, reactive, onMounted, onBeforeUnmount } from 'vue' // ref=单个值
 import { useRouter } from 'vue-router'        // 路由跳转
 import { ElMessage } from 'element-plus'      // 消息提示
 import gsap from 'gsap'                        // 动效库
+import { useUserStore } from '../stores/user'  // 用户仓库（第2步新增）
+import request from '../utils/request'         // 封装好的 axios（验证码登录走真实接口）
+
 
 const router = useRouter()
+const userStore = useUserStore()  // 拿到用户仓库（后面登录要用它存角色）
 const formRef = ref(null)      // 表单组件引用（校验用）
 const loading = ref(false)     // 登录中状态（按钮转圈）
 const rootRef = ref(null)      // 页面根节点引用（GSAP 作用域）
+
+// 当前登录方式：password（密码） / code（验证码）
+const loginType = ref('password')
 
 // 表单数据（reactive包裹，v-model双向绑定到这里）
 const form = reactive({ username: '', password: '' })
@@ -77,6 +123,24 @@ const rules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],  //trigger: 'blur' 这个意思是"输入框失去焦点时检查"
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
+
+// ===== 验证码登录相关状态 =====
+const codeFormRef = ref(null)
+const codeForm = reactive({ phone: '', code: '' })
+const codeRules = {
+  phone: [
+    { required: true, message: '请输入手机号', trigger: 'blur' },
+    { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' },
+  ],
+  code: [
+    { required: true, message: '请输入验证码', trigger: 'blur' },
+    { pattern: /^\d{6}$/, message: '验证码为6位数字', trigger: 'blur' },
+  ],
+}
+const countdown = ref(0)      // 获取验证码后的倒计时（秒），>0 时按钮禁用
+const codeLoading = ref(false)        // 发送验证码中
+const codeLoginLoading = ref(false)   // 验证码登录中
+let codeTimer = null
 
 // ===== 星星位置/大小（用固定公式生成，保证每次打开都一样）=====
 function starPos(i, axis) {
@@ -91,19 +155,124 @@ function starSize(i) {
 }
 
 // 点击登录
+// function handleLogin() {
+//   formRef.value.validate((valid) => {
+//     if (!valid) return
+//     loading.value = true
+//     setTimeout(() => {
+//       localStorage.setItem('isLoggedIn', 'true')     // [重点] 存登录状态到本地浏览器
+//       localStorage.setItem('username', form.username) // 存用户名
+//       ElMessage.success('登录成功')
+//       router.push('/dashboard')                       // [重点] 跳转到首页看板
+//       loading.value = false
+//     }, 500)
+//   })
+// }
+// ===== 模拟账号表：用户名 → 角色（前端模拟登录接口）=====
+// 真实项目里，角色是后端根据用户名密码查数据库后返回的，这里我们先用固定的账号模拟
+const accountMap = {
+  admin:   { role: 'admin',   label: '超级管理员' },
+  dorm:    { role: 'dorm',    label: '宿管' },
+  student: { role: 'student', label: '学生' },
+}
+
+// 点击登录
 function handleLogin() {
   formRef.value.validate((valid) => {
     if (!valid) return
     loading.value = true
     setTimeout(() => {
-      localStorage.setItem('isLoggedIn', 'true')     // [重点] 存登录状态到本地浏览器
-      localStorage.setItem('username', form.username) // 存用户名
-      ElMessage.success('登录成功')
-      router.push('/dashboard')                       // [重点] 跳转到首页看板
+      // 1. 根据用户名查角色（相当于"登录接口"返回角色这一步）
+      const account = accountMap[form.username]
+      if (!account) {
+        loading.value = false
+        ElMessage.error('用户名不存在，测试账号：admin / dorm / student')
+        return
+      }
+
+      // 2. 组装用户信息：token（模拟）+ role + username
+      const userInfo = {
+        token: 'mock-token-' + Date.now(),  // 真实项目由后端生成，这里模拟一个假 token
+        role: account.role,                 // 角色：admin / dorm / student
+        username: form.username,            // 用户名
+      }
+
+      // 3. 存入用户仓库（内部会自动写 localStorage，刷新不丢）
+      userStore.login(userInfo)
+
+      ElMessage.success(`登录成功，当前角色：${account.label}`)
+
+      // 登录成功后按角色跳转到各自有权限的首页（学生只能看宿舍 → 跳 /dorm）
+      const homeMap = { admin: '/dashboard', dorm: '/dashboard', student: '/dorm' }
+      router.push(homeMap[account.role] || '/dashboard')
       loading.value = false
+
     }, 500)
   })
 }
+
+// 快捷登录：点一下自动填入账号密码（方便测试三种角色）
+function quickLogin(name) {
+  form.username = name
+  form.password = '123456'
+}
+
+// ===== 验证码登录 =====
+// 获取验证码：先校验手机号，再调 /sms/send。后端不真发短信，把码返回给我们演示用
+function getCode() {
+  // validateField 只校验 phone 这一项，避免一上来就校验 code
+  codeFormRef.value.validateField('phone', async (valid) => {
+    if (!valid) return
+    codeLoading.value = true
+    try {
+      const res = await request.post('/sms/send', { phone: codeForm.phone })
+      // 演示：后端直接返回了验证码（真实环境由短信网关下发，前端拿不到，只能让用户自己看手机）
+      // smsCode 是从响应里取的「验证码」，注意别和响应拦截器约定的「状态码 code」混淆
+      const code = res.smsCode || (res.data && res.data.smsCode) || res.code || (res.data && res.data.code)
+      ElMessage.success(code ? `验证码已发送（演示码：${code}）` : '验证码已发送，请查收短信')
+      startCountdown()
+    } catch (e) {
+      // 错误提示已由 request 拦截器统一处理，这里不重复弹
+    } finally {
+      codeLoading.value = false
+    }
+  })
+}
+
+// 60 秒倒计时：防止重复点击"获取验证码"
+function startCountdown() {
+  countdown.value = 60
+  clearInterval(codeTimer)
+  codeTimer = setInterval(() => {
+    countdown.value--
+    if (countdown.value <= 0) clearInterval(codeTimer)
+  }, 1000)
+}
+
+// 验证码登录：校验通过后调 /login-by-code，拿到 {token, role, username} 存进用户仓库
+function handleCodeLogin() {
+  codeFormRef.value.validate((valid) => {
+    if (!valid) return
+    codeLoginLoading.value = true
+    request
+      .post('/login-by-code', { phone: codeForm.phone, code: codeForm.code })
+      .then((userInfo) => {
+        userStore.login(userInfo)  // userInfo = {token, role, username}
+        const labelMap = { admin: '超级管理员', dorm: '宿管', student: '学生' }
+        ElMessage.success(`登录成功，当前角色：${labelMap[userInfo.role] || userInfo.role}`)
+        const homeMap = { admin: '/dashboard', dorm: '/dashboard', student: '/dorm' }
+        router.push(homeMap[userInfo.role] || '/dashboard')
+      })
+      .catch(() => {
+        // 验证码错误 / 过期 等，拦截器已提示
+      })
+      .finally(() => {
+        codeLoginLoading.value = false
+      })
+  })
+}
+
+
 
 // ===== GSAP 动效（纯视觉，不动任何按钮/登录逻辑）=====
 // 用 gsap.context 把动画限定在登录页根节点内，离开页面时统一回收
@@ -145,6 +314,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (animCtx) animCtx.revert()   // 离开页面时撤销动画，防止内存泄漏
+  if (codeTimer) clearInterval(codeTimer)  // 清掉倒计时定时器，避免离开页面还在跑
 })
 </script>
 
@@ -325,6 +495,42 @@ onBeforeUnmount(() => {
   color: #64748b;
   font-size: 12px;
 }
+.quick-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+.quick-label {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+/* 验证码登录：输入框 + 获取按钮并排 */
+.code-row {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+}
+.code-row .el-input {
+  flex: 1;
+}
+.code-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* tabs 标签栏配色（深色卡片里更协调） */
+.login-tabs :deep(.el-tabs__item) {
+  color: #94a3b8;
+}
+.login-tabs :deep(.el-tabs__item.is-active) {
+  color: #409eff;
+}
+.login-tabs :deep(.el-tabs__active-bar) {
+  background-color: #409eff;
+}
+
 
 /* 深色玻璃卡里，输入框/图标改成深色风格（只改视觉，不影响输入功能） */
 .login-card :deep(.el-input__wrapper) {
